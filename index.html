@@ -89,6 +89,14 @@ svg { width: 100%; height: 100%; display: block; touch-action: none; }
 .node.root text { fill: var(--bg); }
 .guide { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .85; pointer-events: none; }
 .handle { fill: var(--accent); stroke: var(--surface); stroke-width: 3; cursor: grab; }
+.handle.sub { fill: var(--surface); stroke: var(--accent); stroke-width: 3; }
+.hline { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: .7; pointer-events: none; }
+.gapmark { fill: none; stroke: var(--accent); stroke-width: 2; pointer-events: none; }
+.seg .swatch.rainbow { position: relative; overflow: hidden; background: conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.seg .swatch.rainbow input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.seg .hexin, .p-row .hexin { width: 104px; height: 36px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.p-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.p-inline button { height: 36px; padding: 0 12px; font-size: 13px; }
 .link .hit { fill: none; stroke: transparent; stroke-width: 20; cursor: pointer; pointer-events: stroke; }
 .link .line { fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-dasharray: 7 5; pointer-events: none; }
 .link .head { fill: var(--muted); pointer-events: none; }
@@ -100,6 +108,11 @@ svg { width: 100%; height: 100%; display: block; touch-action: none; }
   font: 600 16px var(--font-body); color: var(--ink); background: var(--bg); border: 1px solid var(--line);
   border-radius: 10px; padding: 8px 10px; height: 40px; width: 100%; user-select: text; -webkit-user-select: text;
 }
+.p-slider-top { display: flex; align-items: center; gap: 8px; }
+.p-slider-top .p-label { flex: 1; }
+.p-val { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.p-reset { height: 28px; padding: 0 9px; font-size: 14px; }
+.p-range { width: 100%; height: 32px; margin: 0; accent-color: var(--accent); }
 .p-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .halo { fill: none; stroke: var(--accent); stroke-opacity: .28; stroke-linecap: round; pointer-events: none; }
 #panel {
@@ -248,12 +261,19 @@ button.active { border-color: var(--accent); color: var(--accent); }
     border: ["none", "thin", "mid", "thick"], bdash: ["solid", "dash"], shadow: ["off", "on"],
     font: ["sans", "serif", "mono"], weight: ["normal", "bold", "italic", "bolditalic"], pad: ["s", "m", "l"]
   };
-  var ARROW_ENUM = { width: ["thin", "mid", "thick"], dash: ["solid", "dash", "dot"], head: ["end", "both", "none"] };
+  var SIDES = ["top", "right", "bottom", "left"];
+  var ARROW_ENUM = { width: ["thin", "mid", "thick"], dash: ["solid", "dash", "dot"], head: ["end", "both", "none"], sa: SIDES, sb: SIDES };
+  var BUBBLE_NUM = { fsize: [30, 400], minw: [0, 600], minh: [0, 400], padp: [20, 300], bwid: [0, 20] };
+  var ARROW_NUM = { w: [0.3, 24], hs: [30, 400] };
+  var EDGE_NUM = { w: [0.3, 40], hs: [30, 400] };
   var EDGE_ENUM = { shape: ["curve", "straight", "elbow"], width: ["thin", "mid", "thick"], dash: ["solid", "dash", "dot"], head: ["none", "end", "both"] };
-  function cleanStyle(s, spec) {
+  function cleanStyle(s, spec, nums) {
     if (!s || typeof s !== "object") { return null; }
     var o = {};
     Object.keys(spec).forEach(function (k) { if (spec[k].indexOf(s[k]) >= 0) { o[k] = s[k]; } });
+    Object.keys(nums || {}).forEach(function (k) {
+      if (typeof s[k] === "number" && isFinite(s[k])) { o[k] = Math.round(Math.max(nums[k][0], Math.min(nums[k][1], s[k])) * 100) / 100; }
+    });
     ["color", "tcolor"].forEach(function (k) {
       if (typeof s[k] === "string" && HEX.test(s[k])) { o[k] = s[k].toLowerCase(); }
     });
@@ -342,6 +362,17 @@ button.active { border-color: var(--accent); color: var(--accent); }
     save();
     hideHint();
   }
+  var slideStarted = false, sliding = false;
+  function live(fn) {
+    if (!slideStarted) { pushUndo(); slideStarted = true; sliding = true; }
+    fn(); render(); hideHint();
+  }
+  function endLive() {
+    var was = slideStarted;
+    slideStarted = false; sliding = false;
+    if (was) { save(); }
+    if (panelOpen) { buildPanel(); }
+  }
   function undo() {
     if (!undoStack.length) { return; }
     redoStack.push(snap());
@@ -358,7 +389,8 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (!o || typeof o !== "object" || depth > 30) { return null; }
     used = used || {};
     var kids = Array.isArray(o.children) ? o.children.slice(0, 200) : [];
-    var n = mk(String(o.text == null ? "" : o.text).slice(0, 300) || "Knoten");
+    var hasImg = typeof o.img === "string" && o.img.indexOf("data:image/") === 0;
+    var n = mk(String(o.text == null ? "" : o.text).slice(0, 300) || (hasImg ? "" : "Knoten"));
     if (typeof o.id === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(o.id) && !used[o.id]) { n.id = o.id; }
     used[n.id] = true;
     if (Array.isArray(o.links)) {
@@ -366,31 +398,49 @@ button.active { border-color: var(--accent); color: var(--accent); }
     }
     if (o.bends && typeof o.bends === "object") {
       var bn = {};
+      var pt = function (v) {
+        return Array.isArray(v) && isFinite(v[0]) && isFinite(v[1]) ? [Math.max(-5000, Math.min(5000, Number(v[0]))), Math.max(-5000, Math.min(5000, Number(v[1])))] : null;
+      };
       Object.keys(o.bends).slice(0, 50).forEach(function (k) {
-        var v = o.bends[k];
-        if (Array.isArray(v) && isFinite(v[0]) && isFinite(v[1])) {
-          bn[k] = [Math.max(-3000, Math.min(3000, Number(v[0]))), Math.max(-3000, Math.min(3000, Number(v[1])))];
+        var v = o.bends[k], b = null, p;
+        if (Array.isArray(v)) {
+          p = pt(v);
+          if (p) { b = (p[0] || p[1]) ? { m: [p[0] / 2, p[1] / 2] } : { straight: true }; }
+        } else if (v && typeof v === "object") {
+          if (v.straight === true) { b = { straight: true }; }
+          else if ((p = pt(v.m))) {
+            b = { m: p };
+            if ((p = pt(v.h1))) { b.h1 = p; }
+            if ((p = pt(v.h2))) { b.h2 = p; }
+          }
         }
+        if (b) { bn[k] = b; }
       });
       if (Object.keys(bn).length) { n.bends = bn; }
     }
-    var bst = cleanStyle(o.style, BUBBLE_ENUM);
+    if (typeof o.img === "string" && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+\/=]+$/.test(o.img) && o.img.length <= 700000) {
+      n.img = o.img;
+      n.imga = typeof o.imga === "number" && isFinite(o.imga) ? Math.max(0.1, Math.min(10, o.imga)) : 1;
+      if (typeof o.imgw === "number" && isFinite(o.imgw)) { n.imgw = Math.round(Math.max(30, Math.min(600, o.imgw))); }
+    }
+    var bst = cleanStyle(o.style, BUBBLE_ENUM, BUBBLE_NUM);
     if (bst) { n.style = bst; }
     if (o.lstyle && typeof o.lstyle === "object") {
       var ln = {};
       Object.keys(o.lstyle).slice(0, 50).forEach(function (k) {
-        var v = cleanStyle(o.lstyle[k], ARROW_ENUM) || {};
+        var v = cleanStyle(o.lstyle[k], ARROW_ENUM, ARROW_NUM) || {};
         var lab = o.lstyle[k] && typeof o.lstyle[k].label === "string" ? o.lstyle[k].label.slice(0, 40) : "";
         if (lab) { v.label = lab; }
         if (Object.keys(v).length) { ln[k] = v; }
       });
       if (Object.keys(ln).length) { n.lstyle = ln; }
     }
-    var est = cleanStyle(o.estyle, EDGE_ENUM);
+    var est = cleanStyle(o.estyle, EDGE_ENUM, EDGE_NUM);
     if (est) { n.estyle = est; }
     if (depth === 0) {
       if (o.edge === "straight" || o.edge === "elbow") { n.edge = o.edge; }
       if (o.edgeW === "thin" || o.edgeW === "thick") { n.edgeW = o.edgeW; }
+      if (typeof o.edgeF === "number" && isFinite(o.edgeF) && o.edgeF !== 100) { n.edgeF = Math.round(Math.max(20, Math.min(400, o.edgeF))); }
       if (o.bg === "grid" || o.bg === "none") { n.bg = o.bg; }
     }
     n.collapsed = !!o.collapsed;
@@ -430,14 +480,14 @@ button.active { border-color: var(--accent); color: var(--accent); }
   var FAMS = { sans: null, serif: 'Georgia, "Times New Roman", serif', mono: 'ui-monospace, Menlo, Consolas, monospace' };
   function fontFor(depth, st) {
     st = st || {};
-    var s = SIZES[st.size] || 1, c;
+    var s = st.fsize ? st.fsize / 100 : (SIZES[st.size] || 1), c;
     if (depth === 0) { c = { w: 700, fam: '"Bricolage Grotesque", system-ui, sans-serif', px: 20, lh: 26, padX: 26, padY: 16, maxW: 220, minW: 100 }; }
     else if (depth === 1) { c = { w: 600, fam: '"Instrument Sans", system-ui, sans-serif', px: 15, lh: 20, padX: 16, padY: 10, maxW: 240, minW: 56 }; }
     else { c = { w: 500, fam: '"Instrument Sans", system-ui, sans-serif', px: 14, lh: 19, padX: 13, padY: 8, maxW: 240, minW: 48 }; }
     var fam = FAMS[st.font] || c.fam;
     var w = (st.weight === "bold" || st.weight === "bolditalic") ? 700 : c.w;
     var ital = st.weight === "italic" || st.weight === "bolditalic";
-    var p = { s: 0.7, m: 1, l: 1.45 }[st.pad] || 1;
+    var p = st.padp ? st.padp / 100 : ({ s: 0.7, m: 1, l: 1.45 }[st.pad] || 1);
     var px = Math.round(c.px * s * 10) / 10;
     return { font: (ital ? "italic " : "") + w + " " + px + "px " + fam, px: px, lh: Math.round(c.lh * s), padX: c.padX * s * p, padY: c.padY * s * p, maxW: c.maxW * s, minW: c.minW * s };
   }
@@ -464,12 +514,20 @@ button.active { border-color: var(--accent); color: var(--accent); }
     var f = fontFor(depth, n.style);
     ctx.font = f.font;
     n._depth = depth; n._f = f; n._vis = false;
-    n._lines = wrap(n.text || " ", f.maxW);
+    var hasImg = !!n.img;
+    n._lines = (hasImg && !n.text) ? [] : wrap(n.text || " ", f.maxW);
     var lw = 0;
     for (var i = 0; i < n._lines.length; i++) { lw = Math.max(lw, ctx.measureText(n._lines[i]).width); }
-    n._w = Math.max(Math.ceil(lw) + f.padX * 2, f.minW);
-    n._h = n._lines.length * f.lh + f.padY * 2;
-    if (n.style && n.style.shape === "oval") { n._w = Math.ceil(n._w * 1.28); n._h = Math.ceil(n._h * 1.3); }
+    n._iw = hasImg ? (n.imgw || 140) : 0;
+    n._ih = hasImg ? Math.round(n._iw * (n.imga || 1)) : 0;
+    var tw = n._lines.length ? Math.ceil(lw) + f.padX * 2 : 0;
+    n._w = Math.max(tw, hasImg ? n._iw + 16 : 0, f.minW);
+    if (!hasImg) { n._h = n._lines.length * f.lh + f.padY * 2; }
+    else if (!n._lines.length) { n._h = n._ih + 16; }
+    else { n._h = 8 + n._ih + 6 + n._lines.length * f.lh + f.padY; }
+    if (n.style && n.style.shape === "oval" && !hasImg) { n._w = Math.ceil(n._w * 1.28); n._h = Math.ceil(n._h * 1.3); }
+    if (n.style && n.style.minw) { n._w = Math.max(n._w, n.style.minw); }
+    if (n.style && n.style.minh) { n._h = Math.max(n._h, n.style.minh); }
     var sum = 0;
     for (var j = 0; j < n.children.length; j++) { sum += measureTree(n.children[j], depth + 1); }
     var kids = n.collapsed ? 0 : n.children.length;
@@ -533,8 +591,9 @@ button.active { border-color: var(--accent); color: var(--accent); }
     var mid = (px + cx) / 2;
     var es = c.estyle || {};
     var shape = es.shape || root.edge || "curve";
-    var fac = { thin: 0.6, mid: 1, thick: 1.8 }[es.width || root.edgeW || "mid"];
-    var w = (c._depth === 1 ? 5 : (c._depth === 2 ? 3 : 2)) * fac;
+    var EF = { thin: 0.6, mid: 1, thick: 1.8 };
+    var fac = es.width ? EF[es.width] : (typeof root.edgeF === "number" ? root.edgeF / 100 : EF[root.edgeW || "mid"]);
+    var w = typeof es.w === "number" ? es.w : (c._depth === 1 ? 5 : (c._depth === 2 ? 3 : 2)) * fac;
     var col = es.color || c._color;
     var path;
     if (shape === "straight") { path = "M" + px + " " + py + " L" + cx + " " + cy; }
@@ -550,7 +609,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (head !== "none") {
       var tx = d, ty = 0;
       if (shape === "straight") { var ll = Math.hypot(cx - px, cy - py) || 1; tx = (cx - px) / ll; ty = (cy - py) / ll; }
-      var L = Math.min(24, 10 + w * 1.4), W = L * 0.5;
+      var L = Math.min(30, 10 + w * 1.4) * (es.hs || 100) / 100, W = L * 0.5;
       headPoly(gEdges, cx, cy, tx, ty, L, W, col);
       if (head === "both") { headPoly(gEdges, px, py, -tx, -ty, L, W, col); }
     }
@@ -562,6 +621,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     var g = el("g", { "data-id": n.id, "class": "node" + (isRoot ? " root" : ""), transform: "translate(" + n._x + " " + n._y + ")" }, gNodes);
     var st = n.style || {};
     var shape = st.shape || (isRoot ? "pill" : "round");
+    if (n.img && shape === "oval") { shape = "round"; }
     var fillMode = st.fill || (isRoot ? "solid" : "tint");
     var col = st.color || (isRoot ? "var(--ink)" : n._color);
     var rx = shape === "rect" ? 4 : (shape === "pill" ? n._h / 2 : (shape === "oval" ? n._w / 2 : 12));
@@ -574,7 +634,8 @@ button.active { border-color: var(--accent); color: var(--accent); }
     var base = el("rect", { "class": "base", x: gx, y: gy, width: n._w, height: n._h, rx: rx, ry: ry }, g);
     if (fillMode === "solid") { base.style.fill = col; } else if (isRoot) { base.style.fill = "var(--surface)"; }
     var bw = isRoot ? 2 : (n._depth === 1 ? 2.5 : 1.5);
-    if (st.border === "none") { bw = 0; } else if (st.border === "thin") { bw = 1; } else if (st.border === "thick") { bw = 4.5; }
+    if (typeof st.bwid === "number") { bw = st.bwid; }
+    else if (st.border === "none") { bw = 0; } else if (st.border === "thin") { bw = 1; } else if (st.border === "thick") { bw = 4.5; }
     var ov = el("rect", { x: gx, y: gy, width: n._w, height: n._h, rx: rx, ry: ry, "stroke-width": bw }, g);
     ov.style.fill = fillMode === "tint" ? col : "none";
     ov.style.fillOpacity = fillMode === "tint" ? (isRoot ? 0.14 : (n._depth === 1 ? 0.26 : 0.12)) : 1;
@@ -586,8 +647,17 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (n.id === selId) {
       el("rect", { "class": "ring", x: gx - 5, y: gy - 5, width: n._w + 10, height: n._h + 10, rx: rx + 4, ry: ry + 4 }, g);
     }
+    if (n.img) {
+      var cid = "clip-" + n.id;
+      var cp = el("clipPath", { id: cid }, g);
+      el("rect", { x: -n._iw / 2, y: gy + 8, width: n._iw, height: n._ih, rx: 8, ry: 8 }, cp);
+      var im = el("image", { x: -n._iw / 2, y: gy + 8, width: n._iw, height: n._ih, preserveAspectRatio: "none", "clip-path": "url(#" + cid + ")", "pointer-events": "none" }, g);
+      im.setAttribute("href", n.img);
+      im.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", n.img);
+    }
     for (var i = 0; i < n._lines.length; i++) {
-      var t = el("text", { x: 0, y: (i - (n._lines.length - 1) / 2) * n._f.lh, "text-anchor": "middle", "dominant-baseline": "central" }, g);
+      var ty = n.img ? gy + 8 + n._ih + 6 + (i + 0.5) * n._f.lh : (i - (n._lines.length - 1) / 2) * n._f.lh;
+      var t = el("text", { x: 0, y: ty, "text-anchor": "middle", "dominant-baseline": "central" }, g);
       t.style.font = n._f.font;
       t.style.fill = textFill;
       t.textContent = n._lines[i];
@@ -602,17 +672,63 @@ button.active { border-color: var(--accent); color: var(--accent); }
       for (var j = 0; j < n.children.length; j++) { drawNode(n.children[j], n); }
     }
   }
-  function edgePoint(n, tx, ty) {
-    var dx = tx - n._x, dy = ty - n._y;
-    if (!dx && !dy) { return { x: n._x, y: n._y }; }
-    var t = Math.min(dx ? (n._w / 2 + 3) / Math.abs(dx) : Infinity, dy ? (n._h / 2 + 3) / Math.abs(dy) : Infinity);
-    return { x: n._x + dx * t, y: n._y + dy * t };
+  var NORM = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+  var OPP = { top: "bottom", bottom: "top", left: "right", right: "left" };
+  function anchor(n, side) {
+    var v = NORM[side];
+    return { x: n._x + v[0] * (n._w / 2 + 2), y: n._y + v[1] * (n._h / 2 + 2) };
   }
-  function linkOffset(a, b) {
-    if (a.bends && a.bends[b.id]) { return a.bends[b.id]; }
-    var dx = b._x - a._x, dy = b._y - a._y, len = Math.hypot(dx, dy) || 1;
-    var off = Math.min(60, len * 0.2);
-    return [-dy / len * off, dx / len * off];
+  function bez(p0, p1, p2, p3, t) {
+    var u = 1 - t;
+    return {
+      x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y
+    };
+  }
+  /* Geometrie eines Pfeils: Anker an den vier Seiten, Kurve, ggf. Biegung mit Griffen */
+  function linkGeom(a, b) {
+    var ls = (a.lstyle && a.lstyle[b.id]) || {};
+    var dx = b._x - a._x, dy = b._y - a._y;
+    var rx = Math.abs(dx) / ((a._w + b._w) / 2 || 1), ry = Math.abs(dy) / ((a._h + b._h) / 2 || 1);
+    var sa, sb;
+    if (rx > ry) { sa = dx >= 0 ? "right" : "left"; } else { sa = dy >= 0 ? "bottom" : "top"; }
+    sb = OPP[sa];
+    if (ls.sa) { sa = ls.sa; }
+    if (ls.sb) { sb = ls.sb; }
+    var S = anchor(a, sa), E = anchor(b, sb);
+    var dist = Math.hypot(E.x - S.x, E.y - S.y);
+    var k = Math.max(30, Math.min(140, dist * 0.45));
+    var C1 = { x: S.x + NORM[sa][0] * k, y: S.y + NORM[sa][1] * k };
+    var C2 = { x: E.x + NORM[sb][0] * k, y: E.y + NORM[sb][1] * k };
+    var bd = a.bends && a.bends[b.id];
+    var g = { s: S, e: E, ls: ls, type: "auto" };
+    var mx = (S.x + E.x) / 2, my = (S.y + E.y) / 2;
+    if (bd && bd.straight) {
+      g.type = "straight"; g.m = { x: mx, y: my };
+      g.d = "M" + S.x + " " + S.y + " L" + E.x + " " + E.y;
+      g.c1 = E; g.c2 = S;
+      g.lab = { x: S.x + (E.x - S.x) * 0.35, y: S.y + (E.y - S.y) * 0.35 };
+    } else if (bd && bd.m) {
+      g.type = "bent";
+      var M = { x: mx + bd.m[0], y: my + bd.m[1] };
+      var tx = (E.x - S.x) / 4, ty = (E.y - S.y) / 4;
+      var H1 = bd.h1 ? { x: M.x + bd.h1[0], y: M.y + bd.h1[1] } : { x: M.x - tx, y: M.y - ty };
+      var H2 = bd.h2 ? { x: M.x + bd.h2[0], y: M.y + bd.h2[1] } : { x: M.x + tx, y: M.y + ty };
+      g.m = M; g.h1 = H1; g.h2 = H2; g.c1 = C1; g.c2 = C2;
+      g.d = "M" + S.x + " " + S.y + " C" + C1.x + " " + C1.y + " " + H1.x + " " + H1.y + " " + M.x + " " + M.y +
+            " C" + H2.x + " " + H2.y + " " + C2.x + " " + C2.y + " " + E.x + " " + E.y;
+      g.lab = bez(S, C1, H1, M, 0.7);
+    } else {
+      g.c1 = C1; g.c2 = C2;
+      g.m = bez(S, C1, C2, E, 0.5);
+      g.d = "M" + S.x + " " + S.y + " C" + C1.x + " " + C1.y + " " + C2.x + " " + C2.y + " " + E.x + " " + E.y;
+      g.lab = bez(S, C1, C2, E, 0.35);
+    }
+    return g;
+  }
+  function worldPt(cx, cy) {
+    var st = stageSize();
+    return { x: (cx - st.l - view.x) / view.k, y: (cy - st.t - view.y) / view.k };
   }
   function dropBend(node, toId) {
     if (node.bends) {
@@ -632,16 +748,11 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (color) { p.style.fill = color; }
   }
   function drawLink(a, b) {
-    var o = linkOffset(a, b);
-    var cx = (a._x + b._x) / 2 + o[0], cy = (a._y + b._y) / 2 + o[1];
-    var s = edgePoint(a, cx, cy), e = edgePoint(b, cx, cy);
-    var tx = e.x - cx, ty = e.y - cy, tl = Math.hypot(tx, ty) || 1;
-    tx /= tl; ty /= tl;
+    var g0 = linkGeom(a, b), s = g0.s, e = g0.e, ls = g0.ls;
     var sel = selLink && selLink.from === a.id && selLink.to === b.id;
-    var ls = (a.lstyle && a.lstyle[b.id]) || {};
-    var w = { thin: 1.4, mid: 2.2, thick: 4 }[ls.width || "mid"];
+    var w = typeof ls.w === "number" ? ls.w : { thin: 1.4, mid: 2.2, thick: 4 }[ls.width || "mid"];
     var g = el("g", { "class": "link" + (sel ? " sel" : ""), "data-from": a.id, "data-to": b.id }, gLinks);
-    var d = "M" + s.x + " " + s.y + " Q" + cx + " " + cy + " " + e.x + " " + e.y;
+    var d = g0.d;
     el("path", { d: d, "class": "hit" }, g);
     if (sel) { el("path", { d: d, "class": "halo" }, g).style.strokeWidth = w + 9; }
     var line = el("path", { d: d, "class": "line" }, g);
@@ -652,8 +763,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     else if (dash === "dot") { line.style.strokeDasharray = "0.1 " + (w * 2 + 4); line.style.strokeLinecap = "round"; }
     else { line.style.strokeDasharray = (w * 3 + 4) + " " + (w * 2 + 3); }
     if (ls.label) {
-      var lu = 0.35, lv = 1 - lu;
-      var lx = lv * lv * s.x + 2 * lv * lu * cx + lu * lu * e.x, ly = lv * lv * s.y + 2 * lv * lu * cy + lu * lu * e.y;
+      var lx = g0.lab.x, ly = g0.lab.y;
       ctx.font = '600 12px "Instrument Sans", system-ui, sans-serif';
       var lw2 = Math.ceil(ctx.measureText(ls.label).width) + 16;
       var lbg = el("rect", { "class": "lbl-bg", x: lx - lw2 / 2, y: ly - 12, width: lw2, height: 24, rx: 12 }, g);
@@ -662,18 +772,20 @@ button.active { border-color: var(--accent); color: var(--accent); }
       ltx.textContent = ls.label;
     }
     if (sel) {
-      el("circle", {
-        "class": "handle", "data-from": a.id, "data-to": b.id,
-        cx: 0.25 * s.x + 0.5 * cx + 0.25 * e.x, cy: 0.25 * s.y + 0.5 * cy + 0.25 * e.y, r: 12
-      }, gHandles);
+      var fa = a.id, ta = b.id;
+      if (g0.type === "bent") {
+        [g0.h1, g0.h2].forEach(function (h, i) {
+          el("line", { "class": "hline", x1: g0.m.x, y1: g0.m.y, x2: h.x, y2: h.y }, gHandles);
+          el("circle", { "class": "handle sub", "data-from": fa, "data-to": ta, "data-kind": i ? "h2" : "h1", cx: h.x, cy: h.y, r: 9 }, gHandles);
+        });
+      }
+      el("circle", { "class": "handle", "data-from": fa, "data-to": ta, "data-kind": "mid", cx: g0.m.x, cy: g0.m.y, r: 12 }, gHandles);
     }
     var head = ls.head || "end";
-    var L = 11 + w * 1.6, W = L * 0.45;
-    if (head !== "none") { headPoly(g, e.x, e.y, tx, ty, L, W, ls.color); }
-    if (head === "both") {
-      var sx = s.x - cx, sy = s.y - cy, sl = Math.hypot(sx, sy) || 1;
-      headPoly(g, s.x, s.y, sx / sl, sy / sl, L, W, ls.color);
-    }
+    var L = (11 + w * 1.6) * (ls.hs || 100) / 100, W = L * 0.45;
+    function unit(px, py, qx, qy) { var l = Math.hypot(px - qx, py - qy) || 1; return [(px - qx) / l, (py - qy) / l]; }
+    if (head !== "none") { var te = unit(e.x, e.y, g0.c2.x, g0.c2.y); headPoly(g, e.x, e.y, te[0], te[1], L, W, ls.color); }
+    if (head === "both") { var ts = unit(s.x, s.y, g0.c1.x, g0.c1.y); headPoly(g, s.x, s.y, ts[0], ts[1], L, W, ls.color); }
   }
   function drawLinks() {
     gLinks.textContent = ""; gHandles.textContent = "";
@@ -699,13 +811,74 @@ button.active { border-color: var(--accent); color: var(--accent); }
       if (!skip[c.id] && c._vis) { tryX(c._x); tryY(c._y); }
       if (!c.collapsed) { c.children.forEach(walk); }
     })(root);
-    return { x: sx, y: sy, g: { x: gx, y: gy } };
+    /* gleicher Abstand zu Geschwistern */
+    var gapX = null, gapY = null;
+    var pf = find(n.id), sib = [];
+    if (pf && pf.parent) {
+      sib = pf.parent.children.filter(function (c) { return c !== n && c._vis && c._dir === n._dir; });
+    }
+    if (sib.length >= 2) {
+      var byY = sib.slice().sort(function (p, q) { return p._y - q._y; });
+      var byX = sib.slice().sort(function (p, q) { return p._x - q._x; });
+      var i, p0, q0, gp, cand;
+      for (i = 0; i + 1 < byY.length; i++) {
+        p0 = byY[i]; q0 = byY[i + 1];
+        gp = (q0._y - q0._h / 2) - (p0._y + p0._h / 2);
+        if (gp < 4) { continue; }
+        sib.forEach(function (r) {
+          [r._y + r._h / 2 + gp + n._h / 2, r._y - r._h / 2 - gp - n._h / 2].forEach(function (v, vi) {
+            var d = Math.abs(v - y);
+            if (d <= by + 0.01) {
+              by = d; sy = v; gy = null;
+              gapY = { ref: [p0, q0], r: r, below: vi === 0, v: v, gap: gp };
+            }
+          });
+        });
+      }
+      for (i = 0; i + 1 < byX.length; i++) {
+        p0 = byX[i]; q0 = byX[i + 1];
+        gp = (q0._x - q0._w / 2) - (p0._x + p0._w / 2);
+        if (gp < 4) { continue; }
+        sib.forEach(function (r) {
+          [r._x + r._w / 2 + gp + n._w / 2, r._x - r._w / 2 - gp - n._w / 2].forEach(function (v, vi) {
+            var d = Math.abs(v - x);
+            if (d <= bx + 0.01) {
+              bx = d; sx = v; gx = null;
+              gapX = { ref: [p0, q0], r: r, right: vi === 0, v: v, gap: gp };
+            }
+          });
+        });
+      }
+    }
+    var marks = [];
+    if (gapY) {
+      var rp = gapY.ref;
+      marks.push({ v: true, at: rp[0]._x, a: rp[0]._y + rp[0]._h / 2, b: rp[1]._y - rp[1]._h / 2 });
+      var r1 = gapY.r;
+      if (gapY.below) { marks.push({ v: true, at: sx, a: r1._y + r1._h / 2, b: r1._y + r1._h / 2 + gapY.gap }); }
+      else { marks.push({ v: true, at: sx, a: r1._y - r1._h / 2 - gapY.gap, b: r1._y - r1._h / 2 }); }
+    }
+    if (gapX) {
+      var rq = gapX.ref;
+      marks.push({ v: false, at: rq[0]._y, a: rq[0]._x + rq[0]._w / 2, b: rq[1]._x - rq[1]._w / 2 });
+      var r2 = gapX.r;
+      if (gapX.right) { marks.push({ v: false, at: sy, a: r2._x + r2._w / 2, b: r2._x + r2._w / 2 + gapX.gap }); }
+      else { marks.push({ v: false, at: sy, a: r2._x - r2._w / 2 - gapX.gap, b: r2._x - r2._w / 2 }); }
+    }
+    return { x: sx, y: sy, g: { x: gx, y: gy, marks: marks } };
   }
   function drawGuides() {
     gGuides.textContent = "";
     if (!guides) { return; }
     if (guides.x !== null) { el("path", { d: "M" + guides.x + " -5000 L" + guides.x + " 5000", "class": "guide" }, gGuides); }
     if (guides.y !== null) { el("path", { d: "M-5000 " + guides.y + " L5000 " + guides.y, "class": "guide" }, gGuides); }
+    (guides.marks || []).forEach(function (m) {
+      var c = 6;
+      var d = m.v
+        ? "M" + m.at + " " + m.a + " L" + m.at + " " + m.b + " M" + (m.at - c) + " " + m.a + " L" + (m.at + c) + " " + m.a + " M" + (m.at - c) + " " + m.b + " L" + (m.at + c) + " " + m.b
+        : "M" + m.a + " " + m.at + " L" + m.b + " " + m.at + " M" + m.a + " " + (m.at - c) + " L" + m.a + " " + (m.at + c) + " M" + m.b + " " + (m.at - c) + " L" + m.b + " " + (m.at + c);
+      el("path", { d: d, "class": "gapmark" }, gGuides);
+    });
   }
   function countAll(n) {
     var c = 0;
@@ -722,7 +895,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     applyView();
     updateButtons();
     appTitle.textContent = root.text;
-    if (panelOpen) { buildPanel(); }
+    if (panelOpen && !sliding) { buildPanel(); }
   }
   function applyView() {
     world.setAttribute("transform", "translate(" + view.x + " " + view.y + ") scale(" + view.k + ")");
@@ -866,7 +1039,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     var val = editor.value.trim();
     editor.hidden = true;
     var f = find(e.id);
-    if (apply && f && val && val !== e.orig) { commit(function () { f.node.text = val.slice(0, 300); }); }
+    if (apply && f && (val || f.node.img) && val !== e.orig) { commit(function () { f.node.text = val.slice(0, 300); }); }
     else { render(); }
   }
   editor.addEventListener("keydown", function (e) {
@@ -890,7 +1063,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (ptrs.size === 1) {
       gest = { sx: e.clientX, sy: e.clientY, moved: false, target: e.target, nodeId: null, handle: null, dragged: false };
       var he = e.target.closest ? e.target.closest(".handle") : null;
-      if (he) { gest.handle = { from: he.getAttribute("data-from"), to: he.getAttribute("data-to") }; }
+      if (he) { gest.handle = { from: he.getAttribute("data-from"), to: he.getAttribute("data-to"), kind: he.getAttribute("data-kind") || "mid" }; }
       var ne = e.target.closest ? e.target.closest(".node") : null;
       if (ne && !e.target.closest(".badge") && ne.getAttribute("data-id") !== root.id) { gest.nodeId = ne.getAttribute("data-id"); }
     } else if (ptrs.size === 2 && gest) {
@@ -911,10 +1084,22 @@ button.active { border-color: var(--accent); color: var(--accent); }
       if (gest.handle) {
         var hf = find(gest.handle.from), ht = find(gest.handle.to);
         if (hf && ht) {
-          if (!gest.dragged) { pushUndo(); gest.dragged = true; }
-          var cur = linkOffset(hf.node, ht.node);
-          hf.node.bends = hf.node.bends || {};
-          hf.node.bends[gest.handle.to] = [cur[0] + 2 * dx / view.k, cur[1] + 2 * dy / view.k];
+          var gg = linkGeom(hf.node, ht.node), kind = gest.handle.kind;
+          var wp = worldPt(e.clientX, e.clientY);
+          if (!gest.dragged) {
+            pushUndo(); gest.dragged = true;
+            var hp = kind === "h1" ? gg.h1 : (kind === "h2" ? gg.h2 : gg.m);
+            var w0 = worldPt(gest.sx, gest.sy);
+            gest.hox = hp.x - w0.x; gest.hoy = hp.y - w0.y;
+            if (kind === "mid") {
+              hf.node.bends = hf.node.bends || {};
+              hf.node.bends[ht.node.id] = { m: [gg.m.x - (gg.s.x + gg.e.x) / 2, gg.m.y - (gg.s.y + gg.e.y) / 2] };
+            }
+          }
+          var bd = hf.node.bends[ht.node.id];
+          var tx = wp.x + gest.hox, ty = wp.y + gest.hoy;
+          if (kind === "mid") { bd.m = [tx - (gg.s.x + gg.e.x) / 2, ty - (gg.s.y + gg.e.y) / 2]; }
+          else { bd[kind] = [tx - gg.m.x, ty - gg.m.y]; }
           render();
         }
         return;
@@ -960,13 +1145,15 @@ button.active { border-color: var(--accent); color: var(--accent); }
   function handleTap(target) {
     var nodeEl = target && target.closest ? target.closest(".node") : null;
     if (!linking && target && target.closest && target.closest(".handle")) {
-      var hd = target.closest(".handle"), hn = find(hd.getAttribute("data-from"));
-      if (hn) {
+      var hd = target.closest(".handle"), hn = find(hd.getAttribute("data-from")), hto = hd.getAttribute("data-to");
+      if (hn && hd.getAttribute("data-kind") !== "h1" && hd.getAttribute("data-kind") !== "h2") {
+        var cur = hn.node.bends && hn.node.bends[hto];
+        var wasStraight = cur && cur.straight;
         commit(function () {
-          hn.node.bends = hn.node.bends || {};
-          hn.node.bends[hd.getAttribute("data-to")] = [0, 0];
+          if (wasStraight) { delete hn.node.bends[hto]; if (!Object.keys(hn.node.bends).length) { delete hn.node.bends; } }
+          else { hn.node.bends = hn.node.bends || {}; hn.node.bends[hto] = { straight: true }; }
         });
-        toast("Pfeil gerade");
+        toast(wasStraight ? "Pfeil wieder automatisch gebogen" : "Pfeil gerade");
       }
       return;
     }
@@ -985,7 +1172,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
         selLink = { from: le.getAttribute("data-from"), to: le.getAttribute("data-to") };
         selEdge = null;
         hideHint(); render();
-        toast("Punkt ziehen biegt den Pfeil, antippen macht ihn gerade");
+        toast("Mittelpunkt ziehen biegt den Pfeil, antippen macht ihn gerade");
       } else if (ee) {
         selEdge = ee.getAttribute("data-edge"); selLink = null; selId = null;
         hideHint(); render();
@@ -1015,6 +1202,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) { redo(); } else { undo(); } return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (mod) { return; }
+    if (e.key === "Delete" && selLink) { e.preventDefault(); removeSel(); return; }
     var f = find(selId);
     if (!f) {
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); addChild(); }
@@ -1027,7 +1215,7 @@ button.active { border-color: var(--accent); color: var(--accent); }
       case "Tab": e.preventDefault(); addChild(); break;
       case "Enter": e.preventDefault(); if (e.shiftKey) { addSibling(); } else { addChild(); } break;
       case "Escape": selId = null; selLink = null; render(); break;
-      case "Delete": case "Backspace": e.preventDefault(); removeSel(); break;
+      case "Delete": e.preventDefault(); removeSel(); break;
       case "F2": e.preventDefault(); startEdit(selId); break;
       case " ": e.preventDefault(); toggleFold(); break;
       case "ArrowUp": case "ArrowDown":
@@ -1114,7 +1302,6 @@ button.active { border-color: var(--accent); color: var(--accent); }
   });
 
   /* ---------- Design-Leiste ---------- */
-  var colorOpts = [{ v: null, t: "Auto" }].concat(PAL.map(function (c) { return { v: c, c: c }; }));
   function mkEl(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) { e.className = cls; }
@@ -1136,37 +1323,95 @@ button.active { border-color: var(--accent); color: var(--accent); }
     row.appendChild(s);
     parent.appendChild(row);
   }
-  function setS(key, val) {
+  function setE(key, val, lv) {
+    var f = find(selEdge); if (!f) { return; }
+    (lv ? live : commit)(function () {
+      var st = f.node.estyle || {};
+      if (val === null) { delete st[key]; } else { st[key] = val; if (key === "w") { delete st.width; } }
+      if (Object.keys(st).length) { f.node.estyle = st; } else { delete f.node.estyle; }
+    });
+  }
+  function colorRow(parent, label, cur, shown, apply) {
+    var row = mkEl("div", "p-row");
+    row.appendChild(mkEl("div", "p-label", label));
+    var s = mkEl("div", "seg");
+    var a = mkEl("button", cur === null ? "on" : "", "Auto"); a.type = "button";
+    a.addEventListener("click", function () { apply(null, false); });
+    s.appendChild(a);
+    PAL.forEach(function (c) {
+      var b = mkEl("button", "swatch" + (cur === c ? " on" : "")); b.type = "button";
+      b.style.background = c; b.setAttribute("aria-label", "Farbe " + c);
+      b.addEventListener("click", function () { apply(c, false); });
+      s.appendChild(b);
+    });
+    var rb = mkEl("label", "swatch rainbow" + (cur && PAL.indexOf(cur) < 0 ? " on" : ""));
+    rb.setAttribute("aria-label", "Eigene Farbe wählen");
+    var ci = document.createElement("input"); ci.type = "color"; ci.value = HEX.test(cur || "") ? cur : (HEX.test(shown || "") ? shown : "#7a8b99");
+    ci.addEventListener("input", function () { hx.value = ci.value; apply(ci.value, true); });
+    ci.addEventListener("change", endLive);
+    rb.appendChild(ci);
+    s.appendChild(rb);
+    var hx = mkEl("input", "p-input hexin"); hx.type = "text"; hx.maxLength = 7; hx.placeholder = "#rrggbb";
+    hx.value = cur || ""; hx.setAttribute("aria-label", label + " als Hex-Code");
+    hx.addEventListener("keydown", function (e) { e.stopPropagation(); if (e.key === "Enter") { hx.blur(); } });
+    hx.addEventListener("change", function () {
+      var v = hx.value.trim().toLowerCase();
+      if (!v) { apply(null, false); return; }
+      if (v.charAt(0) !== "#") { v = "#" + v; }
+      if (/^#[0-9a-f]{3}$/.test(v)) { v = "#" + v[1] + v[1] + v[2] + v[2] + v[3] + v[3]; }
+      if (HEX.test(v)) { apply(v, false); } else { toast("Bitte Hex-Code wie #ff8800 eingeben"); hx.value = cur || ""; }
+    });
+    s.appendChild(hx);
+    row.appendChild(s);
+    parent.appendChild(row);
+  }
+  var OVERRIDES = { fsize: "size", padp: "pad", bwid: "border", w: "width" };
+  function setS(key, val, lv) {
     var f = find(selId); if (!f) { return; }
-    commit(function () {
+    (lv ? live : commit)(function () {
       var st = f.node.style || {};
-      if (val === null) { delete st[key]; } else { st[key] = val; }
+      if (val === null) { delete st[key]; } else { st[key] = val; if (OVERRIDES[key]) { delete st[OVERRIDES[key]]; } }
       if (Object.keys(st).length) { f.node.style = st; } else { delete f.node.style; }
     });
   }
-  function setL(key, val) {
+  function setL(key, val, lv) {
     var sl = selLink, f = sl && find(sl.from); if (!f) { return; }
-    commit(function () {
+    (lv ? live : commit)(function () {
       var all = f.node.lstyle || {}, st = all[sl.to] || {};
-      if (val === null) { delete st[key]; } else { st[key] = val; }
+      if (val === null) { delete st[key]; } else { st[key] = val; if (OVERRIDES[key]) { delete st[OVERRIDES[key]]; } }
       if (Object.keys(st).length) { all[sl.to] = st; } else { delete all[sl.to]; }
       if (Object.keys(all).length) { f.node.lstyle = all; } else { delete f.node.lstyle; }
     });
   }
-  function setR(key, val) {
-    commit(function () { if (val === null) { delete root[key]; } else { root[key] = val; } });
+  function setR(key, val, lv) {
+    (lv ? live : commit)(function () {
+      if (val === null) { delete root[key]; } else { root[key] = val; if (key === "edgeF") { delete root.edgeW; } }
+    });
   }
-  var WIDTHS = [{ v: "thin", t: "Dünn" }, { v: "mid", t: "Mittel" }, { v: "thick", t: "Dick" }];
   var DASHES = [{ v: "solid", t: "Durchgezogen" }, { v: "dash", t: "Gestrichelt" }, { v: "dot", t: "Gepunktet" }];
   var SHAPES = [{ v: "curve", t: "Kurvig" }, { v: "straight", t: "Gerade" }, { v: "elbow", t: "Eckig" }];
   function dv(v, def) { return v === def ? null : v; }
-  function setE(key, val) {
-    var f = selEdge && find(selEdge); if (!f) { return; }
-    commit(function () {
-      var st = f.node.estyle || {};
-      if (val === null) { delete st[key]; } else { st[key] = val; }
-      if (Object.keys(st).length) { f.node.estyle = st; } else { delete f.node.estyle; }
-    });
+  function fmtPct(v) { return Math.round(v) + " %"; }
+  function fmtPx(v) { return (Math.round(v * 10) / 10) + " px"; }
+  function fmtAuto(v) { return v ? Math.round(v) + " px" : "Auto"; }
+  function r1(v) { return Math.round(v * 2) / 2; }
+  function slider(parent, label, min, max, step, cur, fmt, apply) {
+    var row = mkEl("div", "p-row");
+    var top = mkEl("div", "p-slider-top");
+    top.appendChild(mkEl("span", "p-label", label));
+    var val = mkEl("span", "p-val", fmt(cur));
+    var reset = mkEl("button", "p-reset", "↺");
+    reset.type = "button";
+    reset.setAttribute("aria-label", label + " zurücksetzen");
+    top.appendChild(val); top.appendChild(reset);
+    var inp = mkEl("input", "p-range");
+    inp.type = "range"; inp.min = min; inp.max = max; inp.step = step; inp.value = cur;
+    inp.setAttribute("aria-label", label);
+    inp.addEventListener("input", function () { val.textContent = fmt(Number(inp.value)); apply(Number(inp.value), true); });
+    inp.addEventListener("change", endLive);
+    reset.addEventListener("click", function () { apply(null, false); });
+    row.appendChild(top); row.appendChild(inp);
+    parent.appendChild(row);
   }
   function textRow(parent, label, cur, placeholder, onSet) {
     var row = mkEl("div", "p-row");
@@ -1178,6 +1423,36 @@ button.active { border-color: var(--accent); color: var(--accent); }
     row.appendChild(inp);
     parent.appendChild(row);
   }
+  var imgInput = document.createElement("input");
+  imgInput.type = "file"; imgInput.accept = "image/*"; imgInput.hidden = true;
+  document.body.appendChild(imgInput);
+  var imgTarget = null;
+  imgInput.addEventListener("change", function () {
+    var file = imgInput.files && imgInput.files[0], id = imgTarget;
+    if (!file || !id) { return; }
+    var rd = new FileReader();
+    rd.onload = function () {
+      var im = new Image();
+      im.onload = function () {
+        var MAXD = 480, k = Math.min(1, MAXD / Math.max(im.naturalWidth, im.naturalHeight));
+        var w = Math.max(1, Math.round(im.naturalWidth * k)), h = Math.max(1, Math.round(im.naturalHeight * k));
+        var cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+        var c2 = cv.getContext("2d"); c2.drawImage(im, 0, 0, w, h);
+        var url = cv.toDataURL("image/png");
+        if (url.length > 300000) {
+          c2.globalCompositeOperation = "destination-over"; c2.fillStyle = "#ffffff"; c2.fillRect(0, 0, w, h);
+          url = cv.toDataURL("image/jpeg", 0.82);
+        }
+        var f = find(id);
+        if (!f || url.length > 690000) { toast("Bild konnte nicht übernommen werden"); return; }
+        commit(function () { f.node.img = url; f.node.imga = Math.round(h / w * 1000) / 1000; delete f.node.imgw; });
+        toast("Bild eingefügt");
+      };
+      im.onerror = function () { toast("Datei ist kein lesbares Bild"); };
+      im.src = rd.result;
+    };
+    rd.readAsDataURL(file);
+  });
   function buildPanel() {
     var keep = panel.scrollTop;
     panel.textContent = "";
@@ -1190,39 +1465,76 @@ button.active { border-color: var(--accent); color: var(--accent); }
     close.addEventListener("click", function () { setPanel(false); });
     head.appendChild(close);
     panel.appendChild(head);
+    var ENUM_W = { thin: 1.4, mid: 2.2, thick: 4 };
     if (selLink) {
       var fa = find(selLink.from), ls = (fa && fa.node.lstyle && fa.node.lstyle[selLink.to]) || {};
       textRow(panel, "Beschriftung", ls.label, "Text am Pfeil", function (v) { setL("label", v || null); });
-      seg(panel, "Farbe", colorOpts, ls.color || null, function (v) { setL("color", v); });
-      seg(panel, "Stärke", WIDTHS, ls.width || "mid", function (v) { setL("width", v); });
+      colorRow(panel, "Farbe", ls.color || null, "#7a8b99", function (v, lv) { setL("color", v, lv); });
+      slider(panel, "Dicke", 0.5, 14, 0.5, typeof ls.w === "number" ? ls.w : ENUM_W[ls.width || "mid"], fmtPx, function (v, lv) { setL("w", v, lv); });
       seg(panel, "Linie", DASHES, ls.dash || "dash", function (v) { setL("dash", v); });
       seg(panel, "Spitze", [{ v: "end", t: "Eine Spitze" }, { v: "both", t: "Beidseitig" }, { v: "none", t: "Keine" }], ls.head || "end", function (v) { setL("head", v); });
+      slider(panel, "Größe der Spitze", 40, 300, 5, ls.hs || 100, fmtPct, function (v, lv) { setL("hs", v, lv); });
+      var SIDEOPTS = [{ v: null, t: "Auto" }, { v: "top", t: "Oben" }, { v: "right", t: "Rechts" }, { v: "bottom", t: "Unten" }, { v: "left", t: "Links" }];
+      seg(panel, "Start an Seite", SIDEOPTS, ls.sa || null, function (v) { setL("sa", v); });
+      seg(panel, "Ende an Seite", SIDEOPTS, ls.sb || null, function (v) { setL("sb", v); });
+      var curBend = fa && fa.node.bends && fa.node.bends[selLink.to];
+      seg(panel, "Form", [{ v: "auto", t: "Auto-Kurve" }, { v: "straight", t: "Gerade" }], curBend ? (curBend.straight ? "straight" : "none") : "auto", function (v) {
+        var sl2 = selLink, f2 = sl2 && find(sl2.from); if (!f2) { return; }
+        commit(function () {
+          f2.node.bends = f2.node.bends || {};
+          if (v === "straight") { f2.node.bends[sl2.to] = { straight: true }; } else { delete f2.node.bends[sl2.to]; }
+          if (!Object.keys(f2.node.bends).length) { delete f2.node.bends; }
+        });
+      });
     } else if (selEdge) {
       var fe = find(selEdge), es = (fe && fe.node.estyle) || {};
-      seg(panel, "Farbe (Auto = Zweigfarbe)", colorOpts, es.color || null, function (v) { setE("color", v); });
-      seg(panel, "Stärke", WIDTHS, es.width || root.edgeW || "mid", function (v) { setE("width", v); });
+      var EFx = { thin: 0.6, mid: 1, thick: 1.8 };
+      var gfac = es.width ? EFx[es.width] : (typeof root.edgeF === "number" ? root.edgeF / 100 : EFx[root.edgeW || "mid"]);
+      var dep = fe ? fe.node._depth : 2;
+      var effW = typeof es.w === "number" ? es.w : (dep === 1 ? 5 : (dep === 2 ? 3 : 2)) * gfac;
+      colorRow(panel, "Farbe (Auto = Zweigfarbe)", es.color || null, fe && fe.node._color, function (v, lv) { setE("color", v, lv); });
+      slider(panel, "Dicke", 0.5, 30, 0.5, r1(effW), fmtPx, function (v, lv) { setE("w", v, lv); });
       seg(panel, "Linie", DASHES, es.dash || "solid", function (v) { setE("dash", v); });
       seg(panel, "Spitze", [{ v: "none", t: "Keine" }, { v: "end", t: "Zur Bubble" }, { v: "both", t: "Beidseitig" }], es.head || "none", function (v) { setE("head", v); });
+      slider(panel, "Größe der Spitze", 40, 300, 5, es.hs || 100, fmtPct, function (v, lv) { setE("hs", v, lv); });
       seg(panel, "Form", SHAPES, es.shape || root.edge || "curve", function (v) { setE("shape", v); });
     } else if (f) {
       var st = f.node.style || {}, isRoot = !f.parent;
+      var defB = isRoot ? 2 : (f.node._depth === 1 ? 2.5 : 1.5);
+      var curB = typeof st.bwid === "number" ? st.bwid : (st.border === "none" ? 0 : (st.border === "thin" ? 1 : (st.border === "thick" ? 4.5 : defB)));
       seg(panel, "Form", [{ v: "round", t: "Abgerundet" }, { v: "pill", t: "Pille" }, { v: "rect", t: "Eckig" }, { v: "oval", t: "Oval" }], st.shape || (isRoot ? "pill" : "round"), function (v) { setS("shape", v); });
       seg(panel, "Füllung", [{ v: "tint", t: "Getönt" }, { v: "solid", t: "Voll" }, { v: "outline", t: "Nur Rahmen" }], st.fill || (isRoot ? "solid" : "tint"), function (v) { setS("fill", v); });
-      seg(panel, "Farbe der Bubble", colorOpts, st.color || null, function (v) { setS("color", v); });
-      seg(panel, "Rahmen", [{ v: "none", t: "Keiner" }, { v: "thin", t: "Dünn" }, { v: "mid", t: "Normal" }, { v: "thick", t: "Dick" }], st.border || "mid", function (v) { setS("border", dv(v, "mid")); });
+      colorRow(panel, "Farbe der Bubble", st.color || null, isRoot ? "#18202a" : f.node._color, function (v, lv) { setS("color", v, lv); });
+      slider(panel, "Textgröße", 50, 300, 5, st.fsize || ({ s: 85, m: 100, l: 130, xl: 170 }[st.size] || 100), fmtPct, function (v, lv) { setS("fsize", v, lv); });
+      slider(panel, "Mindestbreite", 0, 400, 10, st.minw || 0, fmtAuto, function (v, lv) { setS("minw", v || null, lv); });
+      slider(panel, "Mindesthöhe", 0, 240, 10, st.minh || 0, fmtAuto, function (v, lv) { setS("minh", v || null, lv); });
+      slider(panel, "Innenabstand", 30, 250, 5, st.padp || ({ s: 70, m: 100, l: 145 }[st.pad] || 100), fmtPct, function (v, lv) { setS("padp", v, lv); });
+      slider(panel, "Rahmendicke", 0, 12, 0.5, curB, fmtPx, function (v, lv) { setS("bwid", v, lv); });
       seg(panel, "Rahmenlinie", [{ v: "solid", t: "Durchgezogen" }, { v: "dash", t: "Gestrichelt" }], st.bdash || "solid", function (v) { setS("bdash", dv(v, "solid")); });
       seg(panel, "Schatten", [{ v: "off", t: "Aus" }, { v: "on", t: "An" }], st.shadow || "off", function (v) { setS("shadow", dv(v, "off")); });
-      seg(panel, "Textgröße", [{ v: "s", t: "Klein" }, { v: "m", t: "Mittel" }, { v: "l", t: "Groß" }, { v: "xl", t: "Sehr groß" }], st.size || "m", function (v) { setS("size", dv(v, "m")); });
       seg(panel, "Schrift", [{ v: "sans", t: "Standard" }, { v: "serif", t: "Serif" }, { v: "mono", t: "Mono" }], st.font || "sans", function (v) { setS("font", dv(v, "sans")); });
       seg(panel, "Schnitt", [{ v: "normal", t: "Normal" }, { v: "bold", t: "Fett" }, { v: "italic", t: "Kursiv" }, { v: "bolditalic", t: "Fett kursiv" }], st.weight || "normal", function (v) { setS("weight", dv(v, "normal")); });
-      seg(panel, "Textfarbe", colorOpts, st.tcolor || null, function (v) { setS("tcolor", v); });
-      seg(panel, "Innenabstand", [{ v: "s", t: "Eng" }, { v: "m", t: "Normal" }, { v: "l", t: "Weit" }], st.pad || "m", function (v) { setS("pad", dv(v, "m")); });
+      var irow = mkEl("div", "p-row");
+      irow.appendChild(mkEl("div", "p-label", "Bild"));
+      var ib = mkEl("div", "p-inline");
+      var pick = mkEl("button", "", f.node.img ? "Bild ersetzen" : "Bild wählen"); pick.type = "button";
+      pick.addEventListener("click", function () { imgTarget = f.node.id; imgInput.value = ""; imgInput.click(); });
+      ib.appendChild(pick);
+      if (f.node.img) {
+        var rm = mkEl("button", "", "Bild entfernen"); rm.type = "button";
+        rm.addEventListener("click", function () { commit(function () { delete f.node.img; delete f.node.imga; delete f.node.imgw; if (!f.node.text) { f.node.text = "Knoten"; } }); });
+        ib.appendChild(rm);
+      }
+      irow.appendChild(ib);
+      panel.appendChild(irow);
+      if (f.node.img) { slider(panel, "Bildbreite", 40, 400, 10, f.node.imgw || 140, fmtPx, function (v, lv) { (lv ? live : commit)(function () { if (v === null) { delete f.node.imgw; } else { f.node.imgw = v; } }); }); }
+      colorRow(panel, "Textfarbe", st.tcolor || null, "#18202a", function (v, lv) { setS("tcolor", v, lv); });
     } else {
       panel.appendChild(mkEl("p", "p-note", "Tippe eine Bubble, einen Pfeil oder eine Zweiglinie an, um sie einzeln zu gestalten."));
     }
     panel.appendChild(mkEl("div", "p-sub", "Ganze Karte"));
     seg(panel, "Zweiglinien: Form", SHAPES, root.edge || "curve", function (v) { setR("edge", dv(v, "curve")); });
-    seg(panel, "Zweiglinien: Stärke", WIDTHS, root.edgeW || "mid", function (v) { setR("edgeW", dv(v, "mid")); });
+    slider(panel, "Zweiglinien: Dicke", 30, 300, 5, typeof root.edgeF === "number" ? root.edgeF : ({ thin: 60, mid: 100, thick: 180 }[root.edgeW || "mid"]), fmtPct, function (v, lv) { setR("edgeF", v, lv); });
     seg(panel, "Hintergrund", [{ v: "dots", t: "Punkte" }, { v: "grid", t: "Gitter" }, { v: "none", t: "Leer" }], root.bg || "dots", function (v) { setR("bg", dv(v, "dots")); });
     panel.scrollTop = keep;
   }
